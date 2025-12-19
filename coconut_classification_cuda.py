@@ -71,29 +71,33 @@ def setup_cuda():
 
 
 # =====================================================
-# Configuration
+# Configuration - Optimized for 16GB GPU
 # =====================================================
 class Config:
     # Dataset paths - แบ่ง train/test ไว้แล้ว
     DATA_DIR = './dataset_origin'
-    TRAIN_DIR = './dataset_origin/train'
+    TRAIN_DIR = './dataset_origintrain'
     TEST_DIR = './dataset_origin/test'
     
     # Model parameters
     NUM_CLASSES = 2
     CLASS_NAMES = ['suitable', 'un_suitable']
     
-    # Training parameters
-    BATCH_SIZE = 64  # เพิ่มได้ถ้า GPU memory พอ
-    NUM_EPOCHS = 50  # เพิ่มจาก 30 เป็น 50 เพื่อ accuracy ดีขึ้น
+    # ============================================
+    # Training parameters - Optimized for 16GB GPU
+    # ============================================
+    BATCH_SIZE = 64           # เพิ่มจาก 32 เป็น 64 (GPU 16GB รองรับได้สบาย)
+    NUM_EPOCHS = 50           # เพิ่มจาก 30 เป็น 50 เพื่อ accuracy ดีขึ้น
     LEARNING_RATE = 0.001
     WEIGHT_DECAY = 0.01       # L2 regularization
     
     # Validation split from training data
     VAL_RATIO = 0.15  # แบ่ง 15% จาก train เป็น validation
     
-    # Image parameters
-    IMG_SIZE = 224
+    # ============================================
+    # Image parameters - ใช้ขนาดใหญ่ขึ้นได้
+    # ============================================
+    IMG_SIZE = 224            # DenseNet121
     IMG_SIZE_EFFICIENT = 320  # EfficientNet_B3 (เพิ่มจาก 300 เป็น 320)
     
     # Device - จะถูกตั้งค่าใน main()
@@ -106,11 +110,10 @@ class Config:
     OUTPUT_DIR = './results'
     
     # ============================================
-    # DataLoader - Optimized for performance
+    # DataLoader - Windows Compatible
     # ============================================
-    NUM_WORKERS = 8           # เพิ่มจาก 4 เป็น 8 (ปรับตาม CPU cores)
-    PREFETCH_FACTOR = 4       # โหลดข้อมูลล่วงหน้า
-    PERSISTENT_WORKERS = True # ไม่ต้องสร้าง workers ใหม่ทุก epoch
+    NUM_WORKERS = 0           # ใช้ 0 สำหรับ Windows เพื่อหลีกเลี่ยง multiprocessing error
+                              # ถ้าใช้ Linux/Mac สามารถเปลี่ยนเป็น 4-8 ได้
 
 
 # Set random seeds
@@ -125,6 +128,32 @@ set_seed(Config.SEED)
 
 # Create output directory
 os.makedirs(Config.OUTPUT_DIR, exist_ok=True)
+
+
+# =====================================================
+# Custom Dataset Class (ต้องอยู่ระดับ global สำหรับ Windows)
+# =====================================================
+class ValidationDataset(torch.utils.data.Dataset):
+    """Wrapper dataset for validation with different transform"""
+    def __init__(self, subset, transform):
+        self.subset = subset
+        self.transform = transform
+        
+    def __getitem__(self, idx):
+        # Get original image path and label
+        original_dataset = self.subset.dataset
+        original_idx = self.subset.indices[idx]
+        img_path, label = original_dataset.samples[original_idx]
+        
+        # Load and transform image
+        from PIL import Image
+        img = Image.open(img_path).convert('RGB')
+        if self.transform:
+            img = self.transform(img)
+        return img, label
+    
+    def __len__(self):
+        return len(self.subset)
 
 
 # =====================================================
@@ -156,7 +185,7 @@ def get_transforms(img_size):
 # =====================================================
 # Dataset Preparation (แบ่ง train/test ไว้แล้ว)
 # =====================================================
-def prepare_datasets(train_dir, test_dir, img_size, val_ratio=0.15, batch_size=32, num_workers=4):
+def prepare_datasets(train_dir, test_dir, img_size, val_ratio=0.15, batch_size=32, num_workers=0):
     """
     Prepare datasets from pre-split train/test folders
     
@@ -167,6 +196,8 @@ def prepare_datasets(train_dir, test_dir, img_size, val_ratio=0.15, batch_size=3
     test_dir/
         ├── suitable/
         └── un_suitable/
+    
+    Note: num_workers=0 เพื่อหลีกเลี่ยงปัญหา multiprocessing บน Windows
     """
     
     train_transform, test_transform = get_transforms(img_size)
@@ -185,24 +216,7 @@ def prepare_datasets(train_dir, test_dir, img_size, val_ratio=0.15, batch_size=3
         generator=torch.Generator().manual_seed(Config.SEED)
     )
     
-    # Validation uses test transform (no augmentation)
-    class ValidationDataset(torch.utils.data.Dataset):
-        def __init__(self, subset, transform):
-            self.subset = subset
-            self.transform = transform
-            self.original_transform = subset.dataset.transform
-            
-        def __getitem__(self, idx):
-            # Temporarily change transform
-            self.subset.dataset.transform = self.transform
-            img, label = self.subset[idx]
-            self.subset.dataset.transform = self.original_transform
-            return img, label
-        
-        def __len__(self):
-            return len(self.subset)
-    
-    # Apply test transform to validation
+    # Validation uses test transform (no augmentation) - ใช้ global class
     val_dataset_wrapped = ValidationDataset(val_dataset, test_transform)
     
     # Load test dataset
@@ -218,7 +232,8 @@ def prepare_datasets(train_dir, test_dir, img_size, val_ratio=0.15, batch_size=3
     print(f"Classes: {full_train_dataset.classes}")
     print(f"{'='*50}\n")
     
-    # Create DataLoaders with CUDA optimization
+    # Create DataLoaders
+    # สำหรับ Windows: ใช้ num_workers=0 เพื่อหลีกเลี่ยงปัญหา multiprocessing
     pin_memory = torch.cuda.is_available()
     
     train_loader = DataLoader(
@@ -346,8 +361,8 @@ class CoconutClassifier:
         print(f"Device: {self.device}")
         
         criterion = nn.CrossEntropyLoss()
-        optimizer = optim.AdamW(self.model.parameters(), lr=lr, weight_decay=0.01)
-        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=num_epochs)
+        optimizer = optim.AdamW(self.model.parameters(), lr=lr, weight_decay=Config.WEIGHT_DECAY)
+        scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=10, T_mult=2)
         
         # Mixed precision scaler
         scaler = torch.cuda.amp.GradScaler() if self.device.type == 'cuda' else None
