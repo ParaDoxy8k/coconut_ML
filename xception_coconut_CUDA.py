@@ -66,13 +66,13 @@ class Config:
     CLASS_NAMES = ['suitable', 'un_suitable']
     
     # Training - MAX GPU
-    BATCH_SIZE = 32
+    BATCH_SIZE = 16
     NUM_EPOCHS = 50
-    LEARNING_RATE = 0.001
-    WEIGHT_DECAY = 0.01
+    LEARNING_RATE = 0.0001
+    WEIGHT_DECAY = 0.005
     
     PATIENCE = 15
-    VAL_RATIO = 0.2
+    VAL_RATIO = 0.15
     
     IMG_SIZE = 299
     
