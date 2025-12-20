@@ -1,0 +1,7 @@
+Metric,Value
+Accuracy,64.71%
+Precision,64.86%
+Recall,64.71%
+F1-Score,64.38%
+Training Time,948.40s
+Inference Time,16.3266s
