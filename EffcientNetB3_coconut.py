@@ -233,7 +233,8 @@ class EfficientNetB3Classifier:
         self.model = None
         self.history = {
             'train_loss': [], 'val_loss': [],
-            'train_acc': [], 'val_acc': []
+            'train_acc': [], 'val_acc': [],
+            'epoch_times': []  # เพิ่มสำหรับเก็บเวลาแต่ละ epoch
         }
         self.build_model()
     
@@ -359,19 +360,32 @@ class EfficientNetB3Classifier:
             print(f"\nEpoch {epoch+1}/{num_epochs}")
             print("-" * 40)
             
+            # เริ่มจับเวลา epoch
+            if self.device.type == 'cuda':
+                torch.cuda.synchronize()
+            epoch_start_time = time.time()
+            
             train_loss, train_acc = self.train_epoch(train_loader, criterion, optimizer, scaler)
             val_loss, val_acc = self.validate(val_loader, criterion)
             scheduler.step()
             
+            # สิ้นสุดการจับเวลา epoch
+            if self.device.type == 'cuda':
+                torch.cuda.synchronize()
+            epoch_time = time.time() - epoch_start_time
+            
+            # บันทึก history
             self.history['train_loss'].append(train_loss)
             self.history['val_loss'].append(val_loss)
             self.history['train_acc'].append(train_acc)
             self.history['val_acc'].append(val_acc)
+            self.history['epoch_times'].append(epoch_time)  # เก็บเวลา epoch
             
             current_lr = optimizer.param_groups[0]['lr']
             print(f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f}")
             print(f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f}")
             print(f"Learning Rate: {current_lr:.6f}")
+            print(f"Epoch Time: {epoch_time:.2f} seconds")  # แสดงเวลา epoch
             
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
@@ -394,9 +408,19 @@ class EfficientNetB3Classifier:
         
         self.model.load_state_dict(best_model_wts)
         
+        # แสดงสถิติเวลา
+        avg_epoch_time = np.mean(self.history['epoch_times'])
+        min_epoch_time = np.min(self.history['epoch_times'])
+        max_epoch_time = np.max(self.history['epoch_times'])
+        
         print(f"\n{'='*50}")
         print(f"Training completed in {training_time:.2f} seconds")
         print(f"Best Validation Accuracy: {best_val_acc:.4f}")
+        print(f"{'='*50}")
+        print(f"Epoch Time Statistics:")
+        print(f"  Average: {avg_epoch_time:.2f}s")
+        print(f"  Min: {min_epoch_time:.2f}s")
+        print(f"  Max: {max_epoch_time:.2f}s")
         print(f"{'='*50}")
         
         return training_time, best_val_acc
@@ -483,7 +507,53 @@ def plot_learning_curves(history, model_name, save_path=None):
     plt.show()
 
 
-def create_summary_table(results, training_time):
+def plot_time_per_epoch(epoch_times, model_name, save_path=None):
+    """Plot running time per epoch (Time Complexity Visualization)"""
+    plt.figure(figsize=(10, 5))
+    epochs = range(1, len(epoch_times) + 1)
+    
+    # Bar chart for time per epoch
+    bars = plt.bar(epochs, epoch_times, color='skyblue', alpha=0.7, label='Time per Epoch', edgecolor='steelblue')
+    
+    # Line plot for trend
+    plt.plot(epochs, epoch_times, color='red', marker='o', markersize=6, linewidth=2, label='Time Trend')
+    
+    # Add value labels on top of bars
+    for i, v in enumerate(epoch_times):
+        plt.text(i+1, v + max(epoch_times)*0.02, f"{v:.1f}s", ha='center', fontsize=8, fontweight='bold')
+    
+    # Calculate and show statistics
+    avg_time = np.mean(epoch_times)
+    plt.axhline(y=avg_time, color='green', linestyle='--', linewidth=2, label=f'Average: {avg_time:.2f}s')
+    
+    plt.title(f'Running Time per Epoch - {model_name}\n(Time Complexity Visualization)', 
+              fontsize=14, fontweight='bold')
+    plt.xlabel('Epoch', fontsize=12)
+    plt.ylabel('Time (seconds)', fontsize=12)
+    plt.legend(loc='upper right')
+    plt.grid(True, alpha=0.3, axis='y')
+    
+    # Set x-axis ticks
+    if len(epochs) <= 20:
+        plt.xticks(epochs)
+    else:
+        plt.xticks(range(1, len(epochs)+1, max(1, len(epochs)//20)))
+    
+    # Add summary text box
+    total_time = sum(epoch_times)
+    min_time = min(epoch_times)
+    max_time = max(epoch_times)
+    summary_text = f'Total: {total_time:.1f}s\nAvg: {avg_time:.1f}s\nMin: {min_time:.1f}s\nMax: {max_time:.1f}s'
+    plt.text(0.02, 0.98, summary_text, transform=plt.gca().transAxes, fontsize=10,
+             verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+    
+    plt.tight_layout()
+    if save_path:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+    plt.show()
+
+
+def create_summary_table(results, training_time, epoch_times=None):
     """Create summary table"""
     data = {
         'Metric': ['Accuracy', 'Precision', 'Recall', 'F1-Score', 'Training Time', 'Inference Time'],
@@ -496,6 +566,17 @@ def create_summary_table(results, training_time):
             f"{results['inference_time']:.4f}s"
         ]
     }
+    
+    # Add epoch time statistics if available
+    if epoch_times is not None and len(epoch_times) > 0:
+        data['Metric'].extend(['Avg Epoch Time', 'Min Epoch Time', 'Max Epoch Time', 'Total Epochs'])
+        data['Value'].extend([
+            f"{np.mean(epoch_times):.2f}s",
+            f"{np.min(epoch_times):.2f}s",
+            f"{np.max(epoch_times):.2f}s",
+            f"{len(epoch_times)}"
+        ])
+    
     return pd.DataFrame(data)
 
 
@@ -556,23 +637,43 @@ def main():
     else:
         print("✗ Target 90% not achieved")
     
-    # Plot
+    # Plot Confusion Matrix
     plot_confusion_matrix(
         results['confusion_matrix'], class_names, 'EfficientNet_B3',
         os.path.join(Config.OUTPUT_DIR, 'efficientnet_b3_confusion_matrix.png')
     )
+    
+    # Plot Learning Curves
     plot_learning_curves(
         model.history, 'EfficientNet_B3',
         os.path.join(Config.OUTPUT_DIR, 'efficientnet_b3_learning_curves.png')
     )
     
+    # Plot Running Time per Epoch
+    plot_time_per_epoch(
+        model.history['epoch_times'], 'EfficientNet_B3',
+        os.path.join(Config.OUTPUT_DIR, 'time_per_epoch.png')
+    )
+    
     # Save model
     torch.save(model.model.state_dict(), os.path.join(Config.OUTPUT_DIR, 'efficientnet_b3_best.pth'))
     
-    # Save summary
-    summary_df = create_summary_table(results, training_time)
+    # Save summary with epoch times
+    summary_df = create_summary_table(results, training_time, model.history['epoch_times'])
     summary_df.to_csv(os.path.join(Config.OUTPUT_DIR, 'efficientnet_b3_summary.csv'), index=False)
     print(f"\n{summary_df.to_string(index=False)}")
+    
+    # Save epoch times to CSV
+    epoch_times_df = pd.DataFrame({
+        'Epoch': range(1, len(model.history['epoch_times']) + 1),
+        'Time (seconds)': model.history['epoch_times'],
+        'Train Loss': model.history['train_loss'],
+        'Val Loss': model.history['val_loss'],
+        'Train Acc': model.history['train_acc'],
+        'Val Acc': model.history['val_acc']
+    })
+    epoch_times_df.to_csv(os.path.join(Config.OUTPUT_DIR, 'epoch_details.csv'), index=False)
+    print(f"\nEpoch details saved to: {os.path.join(Config.OUTPUT_DIR, 'epoch_details.csv')}")
     
     print(f"\n{'='*70}")
     print("TRAINING COMPLETED!")

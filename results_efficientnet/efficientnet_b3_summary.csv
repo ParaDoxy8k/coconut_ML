@@ -3,5 +3,9 @@ Accuracy,88.24%
 Precision,88.82%
 Recall,88.24%
 F1-Score,88.22%
-Training Time,1103.98s
-Inference Time,17.1654s
+Training Time,1337.66s
+Inference Time,22.8444s
+Avg Epoch Time,83.59s
+Min Epoch Time,58.68s
+Max Epoch Time,199.41s
+Total Epochs,16
